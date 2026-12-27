@@ -9,6 +9,7 @@ import structlog
 from smokescreen.brokers.registry import BrokerRegistry
 from smokescreen.config import Settings
 from smokescreen.email.client import GmailClient
+from smokescreen.email.outbound import capture_message_id, generate_reference_code
 from smokescreen.email.templates import render_initial_opt_out
 from smokescreen.models import BrokerStatus, OptOutRecord, as_aware_utc, utc_now
 from smokescreen.state.broker_selections import list_or_seed_enabled_brokers
@@ -141,12 +142,17 @@ def run_outreach(
 
         log.info("outreach_sending", broker=broker.id, email=broker.privacy_email)
 
+        reference_code = generate_reference_code()
         body = render_initial_opt_out(
             broker_name=broker.name,
             sender_name=settings.sender_name,
             sender_email=settings.sender_email,
+            reference_code=reference_code,
         )
-        subject = f"Personal Data Deletion Request - {settings.sender_name}"
+        subject = (
+            f"Personal Data Deletion Request - {settings.sender_name}"
+            f" [Ref {reference_code}]"
+        )
 
         if settings.dry_run:
             log.info("dry_run_skip", broker=broker.id, subject=subject)
@@ -180,6 +186,9 @@ def run_outreach(
             final_status=cycle_final_status,
         )
         set_current_thread(record, thread_id)
+        record.reference_code = reference_code
+        if not settings.dry_run and gmail is not None:
+            capture_message_id(gmail, record, message_id)
         record.last_message_id = message_id
         transition_record_status(
             record,

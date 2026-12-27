@@ -1,7 +1,10 @@
 """Tests for the outreach job."""
 
+import re
 from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock, patch
+
+import pytest
 
 from smokescreen.brokers.registry import (
     TEST_BROKER_EMAIL_ENV,
@@ -35,6 +38,10 @@ def test_outreach_dry_run(tmp_path):
     assert processed == ["spokeo"]
     record = store.get("spokeo")
     assert record.status == BrokerStatus.INITIAL_SENT
+    assert re.fullmatch(
+        r"SMK-[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{6}", record.reference_code
+    )
+    assert record.outbound_rfc_message_ids == []
     assert record.thread_id == "dry-run-thread-spokeo"
     assert record.thread_ids == ["dry-run-thread-spokeo"]
     assert record.last_message_id == "dry-run-message-spokeo"
@@ -86,6 +93,9 @@ def test_outreach_sends_email(tmp_path):
         body="test",
     )
 
+    mock_gmail.get_message.return_value = EmailMessage(
+        rfc_message_id="<ONE@Example.COM>"
+    )
     processed = run_outreach(settings, registry, store, gmail=mock_gmail)
 
     assert "test-broker" in processed
@@ -94,6 +104,14 @@ def test_outreach_sends_email(tmp_path):
 
     record = store.get("test-broker")
     assert record.status == BrokerStatus.INITIAL_SENT
+    code = record.reference_code
+    sent = mock_gmail.send.call_args.kwargs
+    assert sent["subject"] == f"Personal Data Deletion Request - Test User [Ref {code}]"
+    assert (
+        f"attention to this matter.\n\nReference: {code}\n\nSincerely," in sent["body"]
+    )
+    mock_gmail.get_message.assert_called_once_with("msg-1")
+    assert record.outbound_rfc_message_ids == ["one@example.com"]
     assert record.thread_id == "thread-1"
     assert record.thread_ids == ["thread-1"]
     assert len(record.state_history) == 1
@@ -102,6 +120,38 @@ def test_outreach_sends_email(tmp_path):
     assert transition.to_status == "INITIAL_SENT"
     assert transition.reason == "initial opt-out request sent"
     assert transition.message_id == "msg-1"
+
+    record.status = BrokerStatus.COMPLETED
+    record.last_completed_at = datetime.now(UTC) - timedelta(days=366)
+    store.upsert(record)
+    mock_gmail.get_message.return_value = EmailMessage(rfc_message_id="<two@test>")
+    run_outreach(settings, registry, store, gmail=mock_gmail)
+    current = store.get("test-broker")
+    assert current.reference_code and current.reference_code != code
+    assert current.outbound_rfc_message_ids == ["two@test"]
+    assert current.thread_history[0].reference_code == code
+    assert current.thread_history[0].outbound_rfc_message_ids == ["one@example.com"]
+    store.close()
+
+
+@pytest.mark.parametrize("error", [None, RuntimeError("unavailable")])
+def test_outreach_readback_failure_still_saves_send(tmp_path, error):
+    settings = _make_settings(sqlite_path=tmp_path / "test.db", dry_run=False)
+    store = SQLiteStore(settings.sqlite_path)
+    store.set_enabled_brokers(["spokeo"])
+    gmail = MagicMock()
+    gmail.send.return_value = EmailMessage(message_id="sent", thread_id="thread")
+    gmail.get_message.side_effect = error
+    gmail.get_message.return_value = EmailMessage()
+    with patch("smokescreen.email.outbound.log") as log:
+        assert run_outreach(settings, BrokerRegistry.from_yaml(), store, gmail) == [
+            "spokeo"
+        ]
+    assert log.warning.call_args.kwargs["broker"] == "spokeo"
+    saved = store.get("spokeo")
+    assert saved.status == BrokerStatus.INITIAL_SENT
+    assert saved.reference_code
+    assert saved.outbound_rfc_message_ids == []
     store.close()
 
 

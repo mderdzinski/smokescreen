@@ -213,20 +213,24 @@ def snapshot_current_cycle(
     ended_at: datetime,
     final_status: BrokerStatus | str | None = None,
 ) -> ThreadHistoryEntry | None:
-    """Move current-cycle thread IDs into immutable prior-cycle history."""
+    """Move current-cycle identifiers into immutable prior-cycle history."""
     thread_ids = current_thread_ids(record)
-    if not thread_ids:
+    if not (thread_ids or record.reference_code or record.outbound_rfc_message_ids):
         clear_current_threads(record)
         return None
 
     entry = ThreadHistoryEntry(
         cycle_number=len(record.thread_history) + 1,
         thread_ids=thread_ids,
+        reference_code=record.reference_code,
+        outbound_rfc_message_ids=record.outbound_rfc_message_ids,
         started_at=current_cycle_started_at(record),
         ended_at=ended_at,
         final_status=_status_value(final_status or record.status),
     )
     record.thread_history.append(entry)
+    record.reference_code = None
+    record.outbound_rfc_message_ids = []
     clear_current_threads(record)
     return entry
 

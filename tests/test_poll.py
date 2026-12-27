@@ -3,10 +3,14 @@
 from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock, patch
 
+import pytest
+
+from smokescreen.ai.response_composer import ResponseSkeleton
 from smokescreen.brokers.registry import BrokerRegistry
 from smokescreen.config import Settings
 from smokescreen.jobs.poll import (
     _broker_reply_excerpt,
+    _handle_rejection_rebuttal,
     _poll_label_query,
     _process_thread,
     run_poll,
@@ -18,6 +22,8 @@ from smokescreen.models import (
     EmailMessage,
     OptOutRecord,
     PendingWhitelistStatus,
+    ReplyAnalysis,
+    ReplyClassification,
     StateTransition,
     ThreadHistoryEntry,
     VerificationAddress,
@@ -1770,6 +1776,7 @@ def test_process_thread_sends_follow_up_reply_from_verification_profile(tmp_path
         )
     )
     record = _record(status=BrokerStatus.AWAITING_RESPONSE)
+    record.reference_code = "SMK-7Q4X2M"
     store.upsert(record)
     store.add_whitelist(
         WhitelistEntry(broker_id="labeled", email="privacy@labeled.example")
@@ -1805,7 +1812,8 @@ def test_process_thread_sends_follow_up_reply_from_verification_profile(tmp_path
     assert len(gmail.sent_messages) == 1
     sent = gmail.sent_messages[0]
     assert sent["to"] == "privacy@labeled.example"
-    assert sent["subject"] == "Re: Identity verification"
+    assert sent["subject"] == "Re: Identity verification [Ref SMK-7Q4X2M]"
+    assert sent["body"].splitlines().count("Reference: SMK-7Q4X2M") == 1
     assert sent["thread_id"] == "thread-labeled"
     assert "Home address: 1 Main St; Springfield, CA 90210; US" in sent["body"]
     assert "Phone number: +1 555 0100" in sent["body"]
@@ -1885,6 +1893,7 @@ def test_info_request_documents_available_auto_responds(tmp_path):
     sent = gmail.sent_messages[0]
     assert sent["to"] == "privacy@labeled.example"
     assert sent["subject"] == "Re: Identity verification"
+    assert "Reference:" not in sent["body"]
     assert sent["thread_id"] == "thread-labeled"
     assert (
         "Available documents on request: Utility Bill, Driver License" in sent["body"]
@@ -2936,7 +2945,13 @@ def test_timeout_escalation_sends_ping_email_when_not_dry_run(tmp_path):
         status=BrokerStatus.INITIAL_SENT,
         days_ago=20,
     )
-    gmail = FakeGmail()
+    record = store.get("labeled")
+    record.reference_code = "SMK-7Q4X2M"
+    record.outbound_rfc_message_ids = ["first@test"]
+    store.upsert(record)
+    gmail = FakeGmail(
+        messages={"sent-identity": EmailMessage(rfc_message_id="<Ping@Test>")}
+    )
 
     processed = run_timeout_escalation(settings, _registry(), store, gmail=gmail)
 
@@ -2945,6 +2960,9 @@ def test_timeout_escalation_sends_ping_email_when_not_dry_run(tmp_path):
     sent = gmail.sent_messages[0]
     assert sent["to"] == "privacy@labeled.example"
     assert "deletion request" in sent["subject"].lower()
+    assert sent["subject"].endswith(" [Ref SMK-7Q4X2M]")
+    assert sent["body"].splitlines().count("Reference: SMK-7Q4X2M") == 1
+    assert store.get("labeled").outbound_rfc_message_ids == ["first@test", "ping@test"]
     assert store.get("labeled").status == BrokerStatus.INITIAL_SENT_PINGED
     store.close()
 
@@ -2992,4 +3010,41 @@ def test_timeout_escalation_continues_after_single_record_exception(tmp_path):
         error_message="boom",
         current_status="AWAITING_RESPONSE",
     )
+    store.close()
+
+
+@pytest.mark.parametrize("composed", [False, True])
+def test_rebuttal_includes_reference_once(tmp_path, composed):
+    settings = _settings(tmp_path)
+    store = SQLiteStore(settings.sqlite_path)
+    record = _record(status=BrokerStatus.NEEDS_MANUAL)
+    record.reference_code = "SMK-7Q4X2M"
+    record.outbound_rfc_message_ids = ["first@test"]
+    gmail = FakeGmail(
+        messages={"sent-identity": EmailMessage(rfc_message_id="<FIRST@Test>")}
+    )
+    skeleton = ResponseSkeleton(
+        subject="Re: Ticket [Ref SMK-7Q4X2M]",
+        body="Please reconsider.\nReference: SMK-7Q4X2M\nReference: SMK-7Q4X2M",
+    )
+    with patch(
+        "smokescreen.jobs.poll.compose_response_skeleton", return_value=skeleton
+    ):
+        assert _handle_rejection_rebuttal(
+            settings=settings,
+            record=record,
+            broker_name="Labeled Broker",
+            broker_email="privacy@labeled.example",
+            latest=EmailMessage(message_id="reply", subject="Ticket"),
+            analysis=ReplyAnalysis(classification=ReplyClassification.REJECTED),
+            store=store,
+            gmail=gmail,
+            ai_client=object() if composed else None,
+        )
+    sent = gmail.sent_messages[0]
+    assert sent["subject"] == "Re: Ticket [Ref SMK-7Q4X2M]"
+    assert sent["body"].splitlines().count("Reference: SMK-7Q4X2M") == 1
+    if composed:
+        assert sent["body"].startswith("Please reconsider.")
+    assert store.get("labeled").outbound_rfc_message_ids == ["first@test"]
     store.close()

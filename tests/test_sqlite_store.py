@@ -129,10 +129,14 @@ def test_upsert_persists_thread_ids_and_thread_history(store):
         status=BrokerStatus.INITIAL_SENT,
         thread_id="thread-current",
         thread_ids=["thread-current", "thread-alt"],
+        reference_code="SMK-7Q4X2M",
+        outbound_rfc_message_ids=["first@test", "second@test"],
         thread_history=[
             ThreadHistoryEntry(
                 cycle_number=1,
                 thread_ids=["thread-old"],
+                reference_code="SMK-ABC234",
+                outbound_rfc_message_ids=["old@test"],
                 started_at=started_at,
                 ended_at=ended_at,
                 final_status="COMPLETED",
@@ -147,6 +151,10 @@ def test_upsert_persists_thread_ids_and_thread_history(store):
     assert fetched.thread_id == "thread-current"
     assert fetched.thread_ids == ["thread-current", "thread-alt"]
     assert len(fetched.thread_history) == 1
+    assert fetched.reference_code == "SMK-7Q4X2M"
+    assert fetched.outbound_rfc_message_ids == ["first@test", "second@test"]
+    assert fetched.thread_history[0].reference_code == "SMK-ABC234"
+    assert fetched.thread_history[0].outbound_rfc_message_ids == ["old@test"]
     assert fetched.thread_history[0].thread_ids == ["thread-old"]
     assert fetched.thread_history[0].started_at == started_at
 
@@ -200,6 +208,8 @@ def test_existing_sqlite_records_without_state_history_load_empty(tmp_path):
     assert fetched.state_history == []
     assert fetched.thread_ids == []
     assert fetched.thread_history == []
+    assert fetched.reference_code is None
+    assert fetched.outbound_rfc_message_ids == []
     migrated_store.close()
 
 

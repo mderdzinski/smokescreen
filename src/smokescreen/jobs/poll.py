@@ -26,6 +26,7 @@ from smokescreen.ai.response_composer import (
 from smokescreen.brokers.registry import BrokerRegistry
 from smokescreen.config import Settings
 from smokescreen.email.client import GmailClient
+from smokescreen.email.outbound import capture_message_id, normalize_message_id
 from smokescreen.email.reply_parser import parse_latest_reply
 from smokescreen.email.templates import (
     render_rejection_rebuttal,
@@ -736,18 +737,14 @@ def _message_id_tokens(value: str) -> set[str]:
     tokens = {
         normalized
         for raw in re.split(r"[\s,]+", value)
-        if (normalized := _normalize_message_id(raw))
+        if (normalized := normalize_message_id(raw))
     }
     tokens.update(
         normalized
         for match in _MESSAGE_ID_HEADER_RE.finditer(value)
-        if (normalized := _normalize_message_id(match.group(1)))
+        if (normalized := normalize_message_id(match.group(1)))
     )
     return tokens
-
-
-def _normalize_message_id(value: str) -> str:
-    return value.strip().strip("<>;,").lower()
 
 
 def _log_domain_match_rejected(
@@ -1586,12 +1583,13 @@ def _handle_info_request(
     else:
         # Replies stay in the original Gmail thread, so Gmail preserves the
         # poll label applied by outreach.
-        gmail.send(
+        _send_reply(
+            gmail,
+            record,
+            settings,
             to=broker_email,
             subject=subject,
             body=body,
-            sender=settings.sender_email,
-            sender_name=settings.sender_name,
             thread_id=latest.thread_id or primary_thread_id(record),
         )
 
@@ -1690,12 +1688,13 @@ def _handle_rejection_rebuttal(
         if gmail is None:
             log.error("no_gmail_client", broker=record.broker_id)
             return False
-        gmail.send(
+        _send_reply(
+            gmail,
+            record,
+            settings,
             to=broker_email,
             subject=subject,
             body=body,
-            sender=settings.sender_email,
-            sender_name=settings.sender_name,
             thread_id=latest.thread_id or primary_thread_id(record),
         )
 
@@ -1714,6 +1713,35 @@ def _handle_rejection_rebuttal(
     _upsert_processed_broker_reply(store, record, latest)
     log.info("poll_rejection_rebuttal_sent", broker=record.broker_id)
     return True
+
+
+def _send_reply(
+    gmail: GmailClient,
+    record: OptOutRecord,
+    settings: Settings,
+    *,
+    to: str,
+    subject: str,
+    body: str,
+    thread_id: str | None,
+) -> EmailMessage:
+    if code := record.reference_code:
+        if code not in subject:
+            subject += f" [Ref {code}]"
+        reference = f"Reference: {code}"
+        lines = [line for line in body.splitlines() if line.strip() != reference]
+        body = "\n".join(lines).rstrip() + f"\n\n{reference}"
+
+    sent = gmail.send(
+        to=to,
+        subject=subject,
+        body=body,
+        sender=settings.sender_email,
+        sender_name=settings.sender_name,
+        thread_id=thread_id,
+    )
+    capture_message_id(gmail, record, sent.message_id)
+    return sent
 
 
 def _compose_or_fallback(
@@ -2154,12 +2182,13 @@ def _send_silent_ping(
     else:
         # Replies stay in the original Gmail thread, so Gmail preserves the
         # poll label applied by outreach.
-        sent = gmail.send(
+        sent = _send_reply(
+            gmail,
+            record,
+            settings,
             to=broker_email,
             subject=subject,
             body=body,
-            sender=settings.sender_email,
-            sender_name=settings.sender_name,
             thread_id=primary_thread_id(record),
         )
         record.last_message_id = sent.message_id

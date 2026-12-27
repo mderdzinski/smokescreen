@@ -178,6 +178,8 @@ class ThreadHistoryEntry(BaseModel):
 
     cycle_number: int
     thread_ids: list[str] = Field(default_factory=list)
+    reference_code: str | None = None
+    outbound_rfc_message_ids: list[str] = Field(default_factory=list)
     started_at: datetime
     ended_at: datetime
     final_status: str
@@ -192,6 +194,8 @@ class OptOutRecord(BaseModel):
     retries: int = 0
     thread_id: str | None = None
     thread_ids: list[str] = Field(default_factory=list)
+    reference_code: str | None = None
+    outbound_rfc_message_ids: list[str] = Field(default_factory=list)
     last_message_id: str | None = None
     created_at: datetime = Field(default_factory=utc_now)
     updated_at: datetime = Field(default_factory=utc_now)
@@ -207,6 +211,9 @@ class OptOutRecord(BaseModel):
     @model_validator(mode="after")
     def _normalize_thread_ids(self) -> OptOutRecord:
         """Keep legacy scalar `thread_id` compatible with multi-thread cycles."""
+        self.outbound_rfc_message_ids = _dedupe_nonempty_strings(
+            self.outbound_rfc_message_ids
+        )
         thread_ids = _dedupe_nonempty_strings(self.thread_ids)
         if self.thread_id:
             thread_ids = _dedupe_nonempty_strings([self.thread_id, *thread_ids])

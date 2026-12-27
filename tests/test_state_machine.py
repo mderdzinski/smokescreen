@@ -270,6 +270,8 @@ def test_cycle_transition_snapshots_prior_thread_ids_to_history():
         status=BrokerStatus.COMPLETED,
         thread_id="thread-a",
         thread_ids=["thread-a", "thread-b"],
+        reference_code="SMK-7Q4X2M",
+        outbound_rfc_message_ids=["one@test", "two@test", "one@test"],
         state_history=[
             StateTransition(
                 from_status="PENDING",
@@ -284,6 +286,10 @@ def test_cycle_transition_snapshots_prior_thread_ids_to_history():
     assert snapshot is not None
     assert record.thread_id is None
     assert record.thread_ids == []
+    assert record.reference_code is None
+    assert record.outbound_rfc_message_ids == []
+    assert snapshot.reference_code == "SMK-7Q4X2M"
+    assert snapshot.outbound_rfc_message_ids == ["one@test", "two@test"]
     assert record.thread_history == [snapshot]
     assert snapshot.cycle_number == 1
     assert snapshot.thread_ids == ["thread-a", "thread-b"]

@@ -615,6 +615,9 @@ function inspectMetadataRows(record: OptOutRecord): InspectMetadataRow[] {
     { label: "retries", value: String(record.retries) },
   ];
 
+  if (record.reference_code) {
+    rows.push({ label: "Reference", value: record.reference_code, mono: true });
+  }
   if (record.last_completed_at) {
     rows.push({
       label: "last_completed_at",

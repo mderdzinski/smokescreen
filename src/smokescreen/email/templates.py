@@ -28,7 +28,9 @@ If you require additional verification of my identity, please let me know and I 
 provide the necessary documentation.
 
 Thank you for your prompt attention to this matter.
-
+{% if reference_code %}
+Reference: {{ reference_code }}
+{% endif %}
 Sincerely,
 {{ sender_name }}
 """)
@@ -84,13 +86,18 @@ Sincerely,
 {{ sender_name }}
 """)
 
+
 def render_initial_opt_out(
-    broker_name: str, sender_name: str, sender_email: str
+    broker_name: str,
+    sender_name: str,
+    sender_email: str,
+    reference_code: str | None = None,
 ) -> str:
     return INITIAL_OPT_OUT.render(
         broker_name=broker_name,
         sender_name=sender_name,
         sender_email=sender_email,
+        reference_code=reference_code,
     )
 
 

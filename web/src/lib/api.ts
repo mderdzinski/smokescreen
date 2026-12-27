@@ -54,6 +54,7 @@ export interface OptOutRecord {
   retries: number;
   thread_id: string | null;
   thread_ids?: string[];
+  reference_code?: string | null;
   thread_history?: ThreadHistoryEntry[];
   last_message_id: string | null;
   last_completed_at: string | null;

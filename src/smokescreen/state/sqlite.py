@@ -42,6 +42,8 @@ class SQLiteStore:
                 retries INTEGER NOT NULL DEFAULT 0,
                 thread_id TEXT,
                 thread_ids TEXT NOT NULL DEFAULT '[]',
+                reference_code TEXT,
+                outbound_rfc_message_ids TEXT NOT NULL DEFAULT '[]',
                 last_message_id TEXT,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
@@ -100,6 +102,15 @@ class SQLiteStore:
                 """
                 ALTER TABLE opt_outs
                 ADD COLUMN thread_ids TEXT NOT NULL DEFAULT '[]'
+                """
+            )
+        if "reference_code" not in cols:
+            self._conn.execute("ALTER TABLE opt_outs ADD COLUMN reference_code TEXT")
+        if "outbound_rfc_message_ids" not in cols:
+            self._conn.execute(
+                """
+                ALTER TABLE opt_outs
+                ADD COLUMN outbound_rfc_message_ids TEXT NOT NULL DEFAULT '[]'
                 """
             )
         if "thread_history" not in cols:
@@ -189,6 +200,8 @@ class SQLiteStore:
             retries=row["retries"],
             thread_id=row["thread_id"],
             thread_ids=self._json_list(row["thread_ids"]),
+            reference_code=row["reference_code"],
+            outbound_rfc_message_ids=self._json_list(row["outbound_rfc_message_ids"]),
             last_message_id=row["last_message_id"],
             created_at=as_aware_utc(datetime.fromisoformat(row["created_at"])),
             updated_at=as_aware_utc(datetime.fromisoformat(row["updated_at"])),
@@ -295,8 +308,9 @@ class SQLiteStore:
                                   last_completed_at, notes, needs_manual_reason,
                                   previous_status, requested_fields,
                                   missing_fields, requested_other_details,
-                                  state_history, thread_history)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                  state_history, thread_history, reference_code,
+                                  outbound_rfc_message_ids)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(broker_id) DO UPDATE SET
                 status = excluded.status,
                 previous_status = excluded.previous_status,
@@ -312,7 +326,9 @@ class SQLiteStore:
                 missing_fields = excluded.missing_fields,
                 requested_other_details = excluded.requested_other_details,
                 state_history = excluded.state_history,
-                thread_history = excluded.thread_history
+                thread_history = excluded.thread_history,
+                reference_code = excluded.reference_code,
+                outbound_rfc_message_ids = excluded.outbound_rfc_message_ids
             """,
             (
                 record.broker_id,
@@ -345,6 +361,8 @@ class SQLiteStore:
                 json.dumps(
                     [entry.model_dump(mode="json") for entry in record.thread_history]
                 ),
+                record.reference_code,
+                json.dumps(record.outbound_rfc_message_ids),
             ),
         )
         self._conn.commit()

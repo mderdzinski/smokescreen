@@ -453,10 +453,14 @@ def test_inspect_response_includes_thread_history(client):
             status=BrokerStatus.INITIAL_SENT,
             thread_id="thread-current",
             thread_ids=["thread-current", "thread-alt"],
+            reference_code="SMK-7Q4X2M",
+            outbound_rfc_message_ids=["first@test", "second@test"],
             thread_history=[
                 ThreadHistoryEntry(
                     cycle_number=1,
                     thread_ids=["thread-old"],
+                    reference_code="SMK-ABC234",
+                    outbound_rfc_message_ids=["old@test"],
                     started_at="2026-06-01T12:00:00Z",
                     ended_at="2026-06-15T12:00:00Z",
                     final_status="COMPLETED",
@@ -470,11 +474,14 @@ def test_inspect_response_includes_thread_history(client):
 
     assert resp.status_code == 200
     data = resp.json()
+    assert data[0]["reference_code"] == "SMK-7Q4X2M"
     assert data[0]["thread_ids"] == ["thread-current", "thread-alt"]
     assert data[0]["thread_history"] == [
         {
             "cycle_number": 1,
             "thread_ids": ["thread-old"],
+            "reference_code": "SMK-ABC234",
+            "outbound_rfc_message_ids": ["old@test"],
             "started_at": "2026-06-01T12:00:00Z",
             "ended_at": "2026-06-15T12:00:00Z",
             "final_status": "COMPLETED",

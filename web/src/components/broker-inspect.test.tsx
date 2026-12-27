@@ -16,6 +16,7 @@ function optOut(overrides: Partial<OptOutRecord> = {}): OptOutRecord {
     created_at: "2026-06-20T12:00:00Z",
     last_completed_at: null,
     last_message_id: "msg-1",
+    reference_code: "SMK-7Q4X2M",
     missing_fields: [],
     needs_manual_reason: null,
     notes: "Internal review note.",
@@ -103,6 +104,8 @@ describe("BrokerInspectAction", () => {
     expect(within(dialog).getByText("broker_id")).toBeInTheDocument();
     expect(within(dialog).getByText("acme")).toBeInTheDocument();
     expect(within(dialog).getByText("last_message_id")).toBeInTheDocument();
+    expect(within(dialog).getByText("Reference")).toBeInTheDocument();
+    expect(within(dialog).getByText("SMK-7Q4X2M")).toBeInTheDocument();
     expect(within(dialog).getByText("msg-1")).toBeInTheDocument();
     expect(within(dialog).getByText("Broker asked for proof of identity.")).toBeInTheDocument();
     expect(within(dialog).getByText("Internal review note.")).toBeInTheDocument();
