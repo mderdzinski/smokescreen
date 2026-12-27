@@ -835,7 +835,10 @@ def test_alternate_sender_cutoff_fallback_when_no_state_history(tmp_path):
         }
     )
 
-    processed = run_poll(settings, _registry(), store, gmail=gmail)
+    with patch(
+        "smokescreen.jobs.poll.utc_now", return_value=created_at + timedelta(days=1)
+    ):
+        processed = run_poll(settings, _registry(), store, gmail=gmail)
 
     assert processed == []
     assert "in:inbox from:labeled.example after:20260701" in gmail.searches
