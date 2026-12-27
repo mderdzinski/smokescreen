@@ -442,6 +442,18 @@ Use the deployment docs for the path that matches your goal:
   release automation, configure fork CI, extend AI providers, and get changes
   merged.
 
+### Upgrading to request reference codes
+
+1. **Before deployment**, leave the records written by the previous version in
+   place. No data conversion is required.
+2. **On first use**, the new version adds the `reference_code` and
+   `outbound_rfc_message_ids` columns when it initializes SQLite. Firestore
+   reads missing fields as a null reference code and an empty list of
+   Message-IDs. SQLite uses the same defaults for existing rows.
+
+The upgrade neither resends requests nor backfills codes. Each broker gets a
+code when its next outreach cycle starts.
+
 ## Brokers
 
 596 data brokers are included in `src/smokescreen/brokers/brokers.yaml`, generated from the California Attorney General 2026 data broker registry plus curated entries. Add temporary brokers through the dashboard/API; for durable registry changes, rerun the importer or edit curated entries without hand-editing generated CA rows. Each broker needs:
