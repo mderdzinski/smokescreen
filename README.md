@@ -413,6 +413,11 @@ Pushes to `main` run semantic-release with Conventional Commits to update
 tags build and push `linux/amd64` Docker images to Artifact Registry as both
 the version tag and `latest` using GitHub Actions Workload Identity Federation.
 
+Use `type: subject` or `type(scope): subject` for the PR title GitHub offers at squash merge.
+Use one space after the colon and only `a-z`, `0-9` and `-_/.` in scopes.
+`feat` → minor, `fix` or `perf` → patch, `build`, `chore`, `ci`, `docs`, `refactor`, `revert`, `style`, `test` → no release or deploy.
+For breaking changes, omit `!` and add a `BREAKING CHANGE: <what breaks>` footer to the squash commit body.
+
 ## Deployment
 
 Smokescreen can be deployed to Google Cloud as a personal cloud tool. The
