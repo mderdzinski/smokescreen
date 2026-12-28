@@ -1,3 +1,10 @@
+## [0.32.1](https://github.com/mderdzinski/smokescreen/compare/v0.32.0...v0.32.1) (2026-12-28)
+
+
+### Bug Fixes
+
+* **poll:** read every page of the label search instead of only the first 50 messages ([#4](https://github.com/mderdzinski/smokescreen/issues/4)) ([a6cadd4](https://github.com/mderdzinski/smokescreen/commit/a6cadd465acf68aa491186659e16079f2cbfd9c7))
+
 # [0.32.0](https://github.com/mderdzinski/smokescreen/compare/v0.31.0...v0.32.0) (2026-07-09)
 
 
