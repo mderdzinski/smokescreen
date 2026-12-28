@@ -10,7 +10,7 @@ Automated data broker opt-out system. Sends CCPA/privacy deletion requests to da
 2. **Poll** — Checks inbox for replies, classifies them with the configured AI provider (acknowledgment, information request, completed, rejected, needs manual review), and responds automatically
 3. **State machine** — Tracks each broker through request, ping, follow-up, completion, rejection, failure, and manual-review states
 
-Each new request carries a short reference code such as `SMK-7Q4X2M` in the subject and body of every email in that cycle. When a broker opens a new support thread, the copied subject or quoted letter can still identify the original request.
+Smokescreen puts the same short reference code, such as `SMK-7Q4X2M`, in the subject and body of every email it sends during a request cycle. When a broker opens a new support thread, the copied subject or quoted letter can still identify the original request. Smokescreen also records each sent email’s `Message-ID` when Gmail provides it.
 
 ## Quick start
 
