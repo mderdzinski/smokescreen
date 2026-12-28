@@ -109,7 +109,7 @@ class GmailClient:
     def search_thread_ids(
         self, query: str, *, stats: ThreadSearchStats | None = None
     ) -> set[str]:
-        """Collect distinct thread IDs from message listings."""
+        """Collect distinct thread IDs across up to 100 pages of matching messages."""
         resource = self._service.users().messages()
         thread_ids: set[str] = set()
         message_count = 0
