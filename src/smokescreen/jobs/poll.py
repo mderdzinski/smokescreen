@@ -25,7 +25,7 @@ from smokescreen.ai.response_composer import (
 )
 from smokescreen.brokers.registry import BrokerRegistry
 from smokescreen.config import Settings
-from smokescreen.email.client import GmailClient
+from smokescreen.email.client import GmailClient, ThreadSearchStats
 from smokescreen.email.reply_parser import parse_latest_reply
 from smokescreen.email.templates import (
     render_rejection_rebuttal,
@@ -340,30 +340,19 @@ def _poll_label_thread_ids(
         return None
 
     query = _poll_label_query(label)
-    message_ids = gmail.search(query)
-    if not message_ids:
+    stats = ThreadSearchStats()
+    thread_ids = gmail.search_thread_ids(query, stats=stats)
+    counts = {
+        "message_count": stats.message_count,
+        "thread_count": len(thread_ids),
+        "page_count": stats.page_count,
+    }
+    if stats.truncated:
+        log.warning("poll_label_search_truncated", poll_label=label, **counts)
+    if stats.message_count:
+        log.info("poll_label_threads", poll_label=label, query=query, **counts)
+    else:
         log.info("poll_label_no_messages", poll_label=label, query=query)
-        log.info(
-            "poll_thread_labeled_ids",
-            poll_label=label,
-            thread_count=0,
-            sample_thread_ids=[],
-        )
-        return set()
-
-    thread_ids: set[str] = set()
-    for message_id in message_ids:
-        message = gmail.get_message(message_id)
-        if message.thread_id:
-            thread_ids.add(message.thread_id)
-
-    log.info(
-        "poll_label_threads",
-        poll_label=label,
-        query=query,
-        message_count=len(message_ids),
-        thread_count=len(thread_ids),
-    )
     log.info(
         "poll_thread_labeled_ids",
         poll_label=label,

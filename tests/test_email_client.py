@@ -1,6 +1,7 @@
 """Tests for the Gmail API client wrapper."""
 
 import base64
+from unittest.mock import MagicMock, call
 
 import pytest
 
@@ -161,3 +162,34 @@ def test_parse_message_extracts_reply_headers():
     assert message.rfc_message_id == "<reply@example.com>"
     assert message.in_reply_to == "<sent@example.com>"
     assert message.body == "We received your request."
+
+
+def test_search_thread_ids_follows_tokens_without_fetching_messages():
+    service = MagicMock()
+    messages = service.users().messages()
+    messages.list.return_value.execute.side_effect = [
+        {"messages": [{"id": "1", "threadId": "a"}], "nextPageToken": "second"},
+        {"messages": [{"id": "2", "threadId": "b"}], "nextPageToken": "third"},
+        {"messages": [{"id": "3", "threadId": "a"}, {"id": "4", "threadId": "c"}]},
+    ]
+
+    assert _client_for(service).search_thread_ids("label:test") == {"a", "b", "c"}
+    assert messages.list.call_args_list == [
+        call(userId="me", q="label:test", maxResults=500, pageToken=token)
+        for token in (None, "second", "third")
+    ]
+    messages.get.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("page", "expected"),
+    [({"messages": [{"id": "1", "threadId": "a"}]}, {"a"}), ({}, set())],
+)
+def test_search_thread_ids_single_page(page, expected):
+    service = MagicMock()
+    messages = service.users().messages()
+    messages.list.return_value.execute.return_value = page
+
+    assert _client_for(service).search_thread_ids("label:test") == expected
+    messages.list.assert_called_once()
+    messages.get.assert_not_called()

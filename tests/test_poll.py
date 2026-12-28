@@ -5,9 +5,11 @@ from unittest.mock import MagicMock, patch
 
 from smokescreen.brokers.registry import BrokerRegistry
 from smokescreen.config import Settings
+from smokescreen.email.client import GmailClient, ThreadSearchStats
 from smokescreen.jobs.poll import (
     _broker_reply_excerpt,
     _poll_label_query,
+    _poll_label_thread_ids,
     _process_thread,
     run_poll,
     run_timeout_escalation,
@@ -54,6 +56,12 @@ class FakeGmail:
         if query in self.search_results_by_query:
             return self.search_results_by_query[query]
         return self.search_results
+
+    def search_thread_ids(self, query: str, *, stats: ThreadSearchStats) -> set[str]:
+        ids = self.search(query)
+        stats.message_count = len(ids)
+        stats.page_count = 1
+        return {self.messages[mid].thread_id for mid in ids}
 
     def get_message(self, message_id: str) -> EmailMessage:
         return self.messages[message_id]
@@ -295,6 +303,60 @@ def test_poll_label_scopes_active_threads(tmp_path):
     assert store.get("labeled").status == BrokerStatus.NEEDS_MANUAL
     assert store.get("unlabeled").status == BrokerStatus.INITIAL_SENT
     store.close()
+
+
+def test_poll_processes_oldest_of_60_labeled_threads(tmp_path):
+    settings = _settings(tmp_path, poll_label="custom-label")
+    store = SQLiteStore(settings.sqlite_path)
+    _seed_store(store)
+    with patch("smokescreen.email.client.build"):
+        gmail = GmailClient(None)
+    messages = gmail._service.users().messages()
+    matches = [{"id": str(i), "threadId": f"thread-{i}"} for i in range(59)]
+    matches.append({"id": "sent-labeled", "threadId": "thread-labeled"})
+    messages.list.return_value.execute.side_effect = [
+        {"messages": matches[:50], "nextPageToken": "older"},
+        {"messages": matches[50:]},
+        {},  # Domain search for the unlabeled broker.
+    ]
+    reply = EmailMessage(
+        message_id="reply-labeled",
+        thread_id="thread-labeled",
+        sender="privacy@external.example",
+        subject="Re: request",
+        body="We need more context.",
+    )
+    with patch.object(gmail, "get_thread", return_value=[reply]) as get_thread:
+        processed = run_poll(settings, _registry(), store, gmail=gmail)
+
+    assert processed == ["labeled"]
+    get_thread.assert_called_once_with("thread-labeled")
+    assert store.get("labeled").status == BrokerStatus.NEEDS_MANUAL
+    store.close()
+
+
+def test_poll_label_search_warns_at_page_limit(tmp_path):
+    settings = _settings(tmp_path, poll_label="custom-label")
+    with patch("smokescreen.email.client.build"):
+        gmail = GmailClient(None)
+    messages = gmail._service.users().messages()
+    messages.list.return_value.execute.side_effect = [
+        {"messages": [{"id": str(i), "threadId": str(i)}], "nextPageToken": "more"}
+        for i in range(100)
+    ]
+    with patch("smokescreen.jobs.poll.log") as log:
+        assert _poll_label_thread_ids(settings, gmail) == {str(i) for i in range(100)}
+
+    counts = dict(page_count=100, message_count=100, thread_count=100)
+    log.warning.assert_called_once_with(
+        "poll_label_search_truncated", poll_label="custom-label", **counts
+    )
+    log.info.assert_any_call(
+        "poll_label_threads",
+        poll_label="custom-label",
+        query="label:custom-label",
+        **counts,
+    )
 
 
 def test_blank_poll_label_keeps_thread_only_polling(tmp_path):
@@ -773,7 +835,10 @@ def test_alternate_sender_cutoff_fallback_when_no_state_history(tmp_path):
         }
     )
 
-    processed = run_poll(settings, _registry(), store, gmail=gmail)
+    with patch(
+        "smokescreen.jobs.poll.utc_now", return_value=created_at + timedelta(days=1)
+    ):
+        processed = run_poll(settings, _registry(), store, gmail=gmail)
 
     assert processed == []
     assert "in:inbox from:labeled.example after:20260701" in gmail.searches

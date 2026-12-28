@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import email
+from dataclasses import dataclass
 from email import encoders
 from email.mime.base import MIMEBase
 from email.mime.multipart import MIMEMultipart
@@ -16,6 +17,16 @@ from googleapiclient.discovery import build
 from smokescreen.models import EmailMessage
 
 log = structlog.get_logger()
+
+
+_MAX_SEARCH_PAGES = 100
+
+
+@dataclass
+class ThreadSearchStats:
+    message_count: int = 0
+    page_count: int = 0
+    truncated: bool = False
 
 
 class GmailClient:
@@ -94,6 +105,33 @@ class GmailClient:
         )
         messages = result.get("messages", [])
         return [m["id"] for m in messages]
+
+    def search_thread_ids(
+        self, query: str, *, stats: ThreadSearchStats | None = None
+    ) -> set[str]:
+        """Collect distinct thread IDs across up to 100 pages of matching messages."""
+        resource = self._service.users().messages()
+        thread_ids: set[str] = set()
+        message_count = 0
+        token = None
+        page_count = 0
+        while page_count < _MAX_SEARCH_PAGES:
+            page_count += 1
+            result = resource.list(
+                userId="me", q=query, maxResults=500, pageToken=token
+            ).execute()
+            messages = result.get("messages", [])
+            message_count += len(messages)
+            thread_ids.update(m["threadId"] for m in messages if m.get("threadId"))
+            token = result.get("nextPageToken")
+            if not token:
+                break
+
+        if stats is not None:
+            stats.message_count = message_count
+            stats.page_count = page_count
+            stats.truncated = bool(token)
+        return thread_ids
 
     def get_message(self, message_id: str) -> EmailMessage:
         """Fetch a full message by ID."""
