@@ -1,5 +1,6 @@
 """Tests for polling broker reply threads."""
 
+import json
 from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock, patch
 
@@ -3276,3 +3277,171 @@ def test_timeout_escalation_continues_after_single_record_exception(tmp_path):
         current_status="AWAITING_RESPONSE",
     )
     store.close()
+
+
+FORM_URL = "https://privacy.examplebroker.test/requests/new"
+
+
+def _process_classified_reply(tmp_path, payload, body, received=None):
+    settings = _settings(tmp_path)
+    store = SQLiteStore(settings.sqlite_path)
+    record = _record(status=BrokerStatus.AWAITING_RESPONSE)
+    store.upsert(record)
+    sender = "privacy@labeled.example"
+    reply = EmailMessage(
+        message_id="reply",
+        thread_id=record.thread_id,
+        sender=sender,
+        subject="Privacy request",
+        body=body,
+        date=received,
+    )
+    gmail = FakeGmail(threads={record.thread_id: [reply]})
+    client = _mock_anthropic(json.dumps(payload))
+    with patch("smokescreen.jobs.poll.utc_now", return_value=OUTREACH_SENT_AT):
+        assert _process_thread(
+            settings=settings,
+            record=record,
+            broker_name="Labeled",
+            broker_email=sender,
+            broker_sender_domains={"labeled.example"},
+            store=store,
+            gmail=gmail,
+            ai_client=client,
+        )
+        updated = store.get("labeled")
+        assert updated.last_message_id == "reply"
+        assert not _process_thread(
+            settings=settings,
+            record=updated,
+            broker_name="Labeled",
+            broker_email=sender,
+            broker_sender_domains={"labeled.example"},
+            store=store,
+            gmail=gmail,
+            ai_client=client,
+        )
+    client.messages.create.assert_called_once()
+    assert gmail.sent_messages == []
+    store.close()
+    return updated
+
+
+def test_web_form_reply(tmp_path):
+    body = f"Unmonitored mailbox. Complete the form at {FORM_URL} within 10 days."
+    with patch("smokescreen.jobs.poll.log") as log:
+        updated = _process_classified_reply(
+            tmp_path,
+            {
+                "classification": "NEEDS_MANUAL",
+                "web_form": True,
+                "form_url": FORM_URL,
+                "deadline": 10,
+            },
+            body,
+            OUTREACH_SENT_AT - timedelta(days=3),
+        )
+    log.info.assert_any_call(
+        "poll_sender_domain_trusted",
+        broker="labeled",
+        sender="privacy@labeled.example",
+        matched_domain="labeled.example",
+    )
+    log.info.assert_any_call(
+        "poll_web_form", broker="labeled", url_kept=True, deadline_kept=True
+    )
+    assert FORM_URL not in str(log.mock_calls)
+    assert updated.status == BrokerStatus.NEEDS_MANUAL
+    reason = updated.needs_manual_reason
+    assert reason.reason_code == "broker_requires_web_form"
+    assert "web form by 2026-07-15" in reason.short_summary
+    assert reason.classifier_output == {
+        "classification": "NEEDS_MANUAL",
+        "requested_fields": [],
+        "other_details": "",
+        "form_url": FORM_URL,
+        "respond_by": "2026-07-15",
+    }
+    assert reason.raw_reply_body == reason.broker_reply_excerpt == body
+    assert body in updated.notes
+
+
+@pytest.mark.parametrize(
+    "url,check,host",
+    [
+        ("javascript:alert(1)", "scheme", None),
+        ("mailto:privacy@example.test", "scheme", None),
+        ("ftp://portal.test/private", "scheme", "portal.test"),
+        ("https:///form", "host", None),
+        ("https://[broken", "host", None),
+        (FORM_URL + "x" * 2000, "length", "privacy.examplebroker.test"),
+        (FORM_URL + " bad", "invalid_characters", "privacy.examplebroker.test"),
+        (
+            "https://user:password@missing.test:443/private?token=secret#fragment",
+            "missing_from_body",
+            "missing.test",
+        ),
+    ],
+)
+def test_drop_invalid_form_url(tmp_path, url, check, host):
+    body = "Use the form at " + (FORM_URL if check == "missing_from_body" else url)
+    with patch("smokescreen.jobs.poll.log") as log:
+        updated = _process_classified_reply(
+            tmp_path,
+            {"classification": "NEEDS_MANUAL", "web_form": True, "form_url": url},
+            body,
+        )
+    log.warning.assert_any_call("poll_form_url_dropped", check=check, host=host)
+    assert url not in str(log.mock_calls)
+    assert "password" not in str(log.mock_calls)
+    assert "secret" not in str(log.mock_calls)
+    reason = updated.needs_manual_reason
+    assert reason.reason_code == "broker_requires_web_form"
+    assert "form_url" not in reason.classifier_output
+    assert "respond_by" not in reason.classifier_output
+
+
+@pytest.mark.parametrize(
+    "deadline,expected",
+    [
+        (10, "2026-07-18"),
+        (0, None),
+        (366, None),
+        ("2025-07-07", None),
+        ("2025-07-08", "2025-07-08"),
+        ("2028-07-08", "2028-07-08"),
+        ("2028-07-09", None),
+    ],
+)
+def test_form_deadline_without_message_date(tmp_path, deadline, expected):
+    updated = _process_classified_reply(
+        tmp_path,
+        {"classification": "NEEDS_MANUAL", "web_form": True, "deadline": deadline},
+        "Use our web form.",
+    )
+    reason = updated.needs_manual_reason
+    assert reason.reason_code == "broker_requires_web_form"
+    assert reason.classifier_output.get("respond_by") == expected
+    assert (" by " in reason.short_summary) == bool(expected)
+
+
+@pytest.mark.parametrize(
+    "extra,body,reason",
+    [
+        (
+            {"no_records": True},
+            "No records found. You are on our suppression list.",
+            "broker reported no records",
+        ),
+        ({}, "Deletion complete.", "broker completed deletion"),
+    ],
+)
+def test_poll_completion_reason(tmp_path, extra, body, reason):
+    with patch("smokescreen.jobs.poll.log") as log:
+        updated = _process_classified_reply(
+            tmp_path, {"classification": "COMPLETED", **extra}, body
+        )
+    assert updated.status == BrokerStatus.COMPLETED
+    assert updated.state_history[-1].reason == reason
+    assert updated.last_completed_at == OUTREACH_SENT_AT
+    log.info.assert_any_call("poll_completed", broker="labeled", **extra)

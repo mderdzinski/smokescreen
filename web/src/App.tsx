@@ -47,6 +47,7 @@ import {
   getNeedsManualSummary,
   getSourceEmailHref,
   getVerificationProfileGap,
+  getWebFormDetails,
 } from "./lib/needs-attention";
 import { cn } from "./lib/utils";
 import { Badge } from "./components/ui/badge";
@@ -1251,6 +1252,7 @@ function AttentionItem({
   const [escalationContext, setEscalationContext] = useState("");
   const [escalationError, setEscalationError] = useState("");
   const guidance = getAttentionGuidance(record);
+  const form = getWebFormDetails(record);
   const manualSummary = getNeedsManualSummary(record);
   const reason = record.needs_manual_reason;
   const isBrokerRejectedReview = reason?.reason_code === "broker_rejected";
@@ -1333,6 +1335,18 @@ function AttentionItem({
           )}
         </div>
       </div>
+
+      {form?.url ? (
+        <a className="mt-3 block break-all text-sm underline" href={form.url} target="_blank" rel="noopener noreferrer">
+          {form.url}
+        </a>
+      ) : null}
+      {form?.deadline ? (
+        <p className="mt-2 text-sm">
+          Respond by <time dateTime={form.deadline}>{form.deadline}</time>
+          {form.overdue ? <strong className="ml-2 text-rust-700">Overdue</strong> : null}
+        </p>
+      ) : null}
 
       <ManualReasonDetails
         className="mt-[14px]"

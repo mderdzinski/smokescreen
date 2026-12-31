@@ -1,6 +1,10 @@
 """Tests for the AI classifier with mocked AI clients."""
 
+import json
+from datetime import date
 from unittest.mock import MagicMock
+
+import pytest
 
 from smokescreen.ai.classifier import classify_reply, classify_reply_gemini
 from smokescreen.models import ReplyClassification, VerificationField
@@ -284,7 +288,7 @@ def test_classify_gemini_completed():
     call = client.models.generate_content.call_args.kwargs
     assert call["model"] == "gemini-3.1-flash-lite"
     assert "Spokeo" in call["contents"]
-    assert call["config"].max_output_tokens == 250
+    assert call["config"].max_output_tokens == 4096
     assert call["config"].system_instruction
 
 
@@ -298,3 +302,84 @@ def test_classify_gemini_unknown_falls_back_to_needs_manual():
         "Unclear response.",
     )
     assert result.classification == ReplyClassification.NEEDS_MANUAL
+
+
+@pytest.mark.parametrize(
+    "classify,client",
+    [(classify_reply, _mock_client), (classify_reply_gemini, _mock_gemini_client)],
+)
+@pytest.mark.parametrize(
+    "label,extra,url,deadline,no_records",
+    [
+        ("NEEDS_MANUAL", {}, None, None, False),
+        ("COMPLETED", {}, None, None, False),
+        (
+            "NEEDS_MANUAL",
+            {
+                "web_form": True,
+                "form_url": "https://example.test",
+                "deadline": 10,
+                "no_records": True,
+            },
+            "https://example.test",
+            10,
+            False,
+        ),
+        (
+            "NEEDS_MANUAL",
+            {"web_form": True, "deadline": "2026-08-01"},
+            "",
+            date(2026, 8, 1),
+            False,
+        ),
+        (
+            "NEEDS_MANUAL",
+            {"web_form": "true", "form_url": "https://example.test", "deadline": 10},
+            None,
+            None,
+            False,
+        ),
+        (
+            "NEEDS_MANUAL",
+            {"web_form": True, "form_url": [], "deadline": -1},
+            "",
+            None,
+            False,
+        ),
+        ("NEEDS_MANUAL", {"web_form": True, "deadline": 999999}, "", None, False),
+        ("NEEDS_MANUAL", {"web_form": True, "deadline": "2026-02-30"}, "", None, False),
+        ("NEEDS_MANUAL", {"web_form": True, "deadline": True}, "", None, False),
+        (
+            "COMPLETED",
+            {"no_records": True, "web_form": True, "deadline": 1},
+            None,
+            None,
+            True,
+        ),
+        ("COMPLETED", {"no_records": "true"}, None, None, False),
+        (
+            "INFO_REQUEST",
+            {"web_form": True, "deadline": 1, "no_records": True},
+            None,
+            None,
+            False,
+        ),
+        (
+            "UNRELATED",
+            {"web_form": True, "deadline": 1, "no_records": True},
+            None,
+            None,
+            False,
+        ),
+    ],
+)
+def test_optional_reply_fields(
+    classify, client, label, extra, url, deadline, no_records
+):
+    response = json.dumps({"classification": label, **extra})
+    result = classify(client(response), "model", "Example", "Reply", "Request update")
+    assert result.classification.value == label
+    assert result.requires_web_form is (url is not None)
+    assert result.form_url == url
+    assert result.deadline == deadline
+    assert result.no_records is no_records

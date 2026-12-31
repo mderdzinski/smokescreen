@@ -42,3 +42,21 @@ Help Scout. Each rule needs a unique active broker.
 Poll saves and labels matched threads and reuses their messages in the usual
 sender checks and classification. Unmatched threads are logged and left
 untracked. Search or fetch failures leave normal polling and timeouts available.
+
+## Reply classification
+
+Anthropic and Gemini share a JSON parser. For `NEEDS_MANUAL`, the optional
+`web_form: true` flag selects `broker_requires_web_form` even without a link.
+Poll stores two optional keys in the existing `NeedsManualReason.classifier_output`:
+
+- `form_url` holds an HTTP(S) URL with a host, at most 2,000 characters long,
+  copied verbatim from the latest raw message body. The dashboard checks the
+  protocol again before rendering a link.
+- `respond_by` holds an ISO calendar date (`YYYY-MM-DD`). The classifier's
+  `deadline` can be 1–365 days after the message date or a stated date from one
+  year before through two years after it. Undated messages use the current UTC
+  date. The dashboard compares the deadline with today's UTC date.
+
+For `COMPLETED`, `no_records: true` changes the transition reason and completion
+log while preserving the completion timestamp. Neither outcome triggers outgoing
+mail or automatic navigation.

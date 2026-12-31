@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Sequence
+from datetime import date
 from typing import Any, Literal, TypedDict
 
 import structlog
@@ -43,7 +44,7 @@ def classify_reply(
     """
     response = client.messages.create(
         model=model,
-        max_tokens=250,
+        max_tokens=4096,
         system=CLASSIFIER_SYSTEM,
         messages=[
             {
@@ -84,7 +85,7 @@ def classify_reply_gemini(
             ),
         ),
         config=types.GenerateContentConfig(
-            max_output_tokens=250,
+            max_output_tokens=4096,
             system_instruction=CLASSIFIER_SYSTEM,
             temperature=0,
         ),
@@ -181,13 +182,37 @@ def _parse_json_payload(text: str) -> dict[str, Any] | None:
     return parsed if isinstance(parsed, dict) else None
 
 
+def _parse_deadline(value: object) -> int | date | None:
+    if type(value) is int and 1 <= value <= 365:
+        return value
+    if isinstance(value, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        try:
+            return date.fromisoformat(value)
+        except ValueError:
+            pass
+    if value is not None:
+        log.warning("classifier_invalid_form_deadline")
+    return None
+
+
 def _analysis_from_payload(payload: dict[str, Any], broker_name: str) -> ReplyAnalysis:
-    classification = _classification_from_label(
-        str(payload.get("classification", "")), broker_name
-    )
+    label = str(payload.get("classification", "")).strip().upper()
+    classification = _classification_from_label(label, broker_name)
     other_details = str(payload.get("other_details") or "").strip()
     if classification != ReplyClassification.INFO_REQUEST:
-        return ReplyAnalysis(classification=classification, other_details=other_details)
+        analysis = ReplyAnalysis(
+            classification=classification, other_details=other_details
+        )
+        if classification == ReplyClassification.COMPLETED:
+            analysis.no_records = payload.get("no_records") is True
+        # Unknown labels fall back to manual review without trusting extra fields.
+        elif label == ReplyClassification.NEEDS_MANUAL.value and payload.get(
+            "web_form"
+        ) is True:
+            url = payload.get("form_url")
+            analysis.form_url = url if isinstance(url, str) else ""
+            analysis.deadline = _parse_deadline(payload.get("deadline"))
+        return analysis
 
     raw_fields = payload.get("requested_fields", [])
     if not isinstance(raw_fields, list):

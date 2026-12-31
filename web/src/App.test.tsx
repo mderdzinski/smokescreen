@@ -1,6 +1,6 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { useLocation } from "react-router-dom";
 
 import {
@@ -1985,6 +1985,52 @@ describe("NeedsAttentionPage", () => {
     expect(within(timeline).getByText("broker requested unavailable info")).toBeInTheDocument();
     expect(within(timeline).getByText("reply-1")).toBeInTheDocument();
     expect(screen.getByTestId("state-timeline-latest")).toHaveClass("border-bd-olive");
+  });
+
+  it.each([
+    ["https://privacy.example.test/request?ref=1", "2026-07-07", true],
+    ["javascript:alert(1)", "2026-07-08", false],
+    ["mailto:privacy@example.test", undefined, false],
+  ] as const)("shows web form guidance and checks %s", async (url, deadline, overdue) => {
+    vi.setSystemTime(new Date("2026-07-08T12:00:00Z"));
+    onTestFinished(() => { vi.useRealTimers(); });
+    mockApi([
+      {
+        body: [optOut({
+          broker_id: "manual",
+          status: "NEEDS_MANUAL",
+          needs_manual_reason: {
+            reason_code: "broker_requires_web_form",
+            short_summary: "Submit through the broker’s form.",
+            broker_reply_excerpt: "Please use our form.",
+            classifier_output: { form_url: url, respond_by: deadline },
+            missing_fields: [],
+            transitioned_at: "2026-06-22T15:30:00Z",
+          },
+        })],
+        path: "/api/optouts?status=needs_attention",
+      },
+      { body: brokerSelectionResponse(["manual"]), path: "/api/brokers/selections" },
+    ]);
+    renderWithProviders(<NeedsAttentionPage />);
+    const details = await screen.findByText("Needs Attention Details");
+    const link = screen.queryByRole("link", { name: url });
+    if (url.startsWith("https:")) {
+      expect(link).toHaveAttribute("href", url);
+      expect(link).toHaveAttribute("rel", "noopener noreferrer");
+      expect(link).toHaveAttribute("target", "_blank");
+    } else {
+      expect(link).toBeNull();
+    }
+    if (deadline) {
+      expect(screen.getByText(/Respond by/)).toHaveTextContent(`Respond by ${deadline}`);
+    } else {
+      expect(screen.queryByText(/Respond by/)).toBeNull();
+    }
+    expect(Boolean(screen.queryByText("Overdue"))).toBe(overdue);
+    fireEvent.click(details);
+    expect(screen.getByText("Broker requires its web form")).toBeInTheDocument();
+    expect(screen.getByText(/Submit the form yourself/)).toBeInTheDocument();
   });
 
   it("test_needs_attention_shows_excerpt_by_default", async () => {
