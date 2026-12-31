@@ -21,6 +21,8 @@ from smokescreen.state.store import StateStore
 
 log = structlog.get_logger()
 
+OUTREACH_SUBJECT_STEM = "Personal Data Deletion Request"
+
 
 def _check_rerequest(record: OptOutRecord, interval_days: int) -> bool:
     """Return True if a COMPLETED record is due for re-request."""
@@ -146,7 +148,7 @@ def run_outreach(
             sender_name=settings.sender_name,
             sender_email=settings.sender_email,
         )
-        subject = f"Personal Data Deletion Request - {settings.sender_name}"
+        subject = f"{OUTREACH_SUBJECT_STEM} - {settings.sender_name}"
 
         if settings.dry_run:
             log.info("dry_run_skip", broker=broker.id, subject=subject)

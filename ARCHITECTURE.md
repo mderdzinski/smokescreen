@@ -28,3 +28,17 @@ smokescreen serve
 FastAPI serves the React app at `/` and redirects the former `/app` mount to the equivalent root route.
 
 The Dockerfile builds the web bundle before installing the Python package, so container images can serve the React dashboard without a separate frontend server.
+
+## New reply threads
+
+Before processing active records, poll runs one paged Gmail search from the
+earliest active cycle start for the outreach subject stem or initial letter
+phrase. It skips current and historical threads across all records. Each
+candidate message must carry its own subject or letter evidence and be dated
+at or after the matched request's start. Poll tries the sender domain, quoted
+broker greeting, then a broker label on Zendesk, Freshdesk, Zoho Desk or
+Help Scout. Each rule needs a unique active broker.
+
+Poll saves and labels matched threads and reuses their messages in the usual
+sender checks and classification. Unmatched threads are logged and left
+untracked. Search or fetch failures leave normal polling and timeouts available.
