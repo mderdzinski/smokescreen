@@ -1,3 +1,10 @@
+# [0.33.0](https://github.com/mderdzinski/smokescreen/compare/v0.32.1...v0.33.0) (2026-12-31)
+
+
+### Features
+
+* **poll:** find broker replies that arrive in a new thread by our subject or quoted letter ([#6](https://github.com/mderdzinski/smokescreen/issues/6)) ([fe0eb00](https://github.com/mderdzinski/smokescreen/commit/fe0eb003d64f371ad6a09b031944112690d3ef4e))
+
 ## [0.32.1](https://github.com/mderdzinski/smokescreen/compare/v0.32.0...v0.32.1) (2026-12-28)
 
 
