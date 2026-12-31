@@ -1,3 +1,10 @@
+# [0.34.0](https://github.com/mderdzinski/smokescreen/compare/v0.33.0...v0.34.0) (2026-12-31)
+
+
+### Features
+
+* **poll:** recognise "use our web form" and "no records found" broker replies ([#7](https://github.com/mderdzinski/smokescreen/issues/7)) ([84b07fc](https://github.com/mderdzinski/smokescreen/commit/84b07fc01beeaf346b93bad117b3138ef33ee248))
+
 # [0.33.0](https://github.com/mderdzinski/smokescreen/compare/v0.32.1...v0.33.0) (2026-12-31)
 
 
