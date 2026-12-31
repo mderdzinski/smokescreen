@@ -58,6 +58,13 @@ export function getAttentionViewState({
 }
 
 export function getAttentionGuidance(record: AttentionRecord): AttentionGuidance {
+  if (record.needs_manual_reason?.reason_code === "broker_requires_web_form") {
+    return {
+      title: "Broker requires its web form",
+      recommendedStep: "Submit the form yourself, then mark this item handled.",
+    };
+  }
+
   if (record.needs_manual_reason?.reason_code === "broker_rejected") {
     return {
       title: "Broker rejected the request",
@@ -83,6 +90,30 @@ export function getAttentionGuidance(record: AttentionRecord): AttentionGuidance
     title: "Review the broker reply",
     recommendedStep: "Open the source email. Resolve it yourself and mark handled, or retry the request.",
   };
+}
+
+export function getWebFormDetails(record: AttentionRecord) {
+  const reason = record.needs_manual_reason;
+  if (reason?.reason_code !== "broker_requires_web_form") {
+    return null;
+  }
+  const { form_url, respond_by } = reason.classifier_output;
+  const deadline = typeof respond_by === "string" ? respond_by : "";
+  return {
+    url: checkedFormUrl(form_url),
+    deadline,
+    overdue: Boolean(deadline) && deadline < new Date().toISOString().slice(0, 10),
+  };
+}
+
+function checkedFormUrl(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  try {
+    const { protocol } = new URL(value);
+    return protocol === "http:" || protocol === "https:" ? value : null;
+  } catch {
+    return null;
+  }
 }
 
 export function getBrokerReplyText(record: AttentionRecord): string {

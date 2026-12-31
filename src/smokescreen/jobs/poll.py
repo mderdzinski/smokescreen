@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from email.utils import parseaddr
 from typing import Any
+from urllib.parse import urlsplit
 
 import structlog
 from anthropic import Anthropic
@@ -1061,12 +1062,7 @@ def _process_thread(
     latest = new_messages[-1]
     latest_reply_body = parse_latest_reply(latest.body)
     thread_history = _build_classifier_thread_history(thread, sender_email)
-    log.info(
-        "poll_new_message",
-        broker=record.broker_id,
-        from_=latest.sender,
-        subject=latest.subject,
-    )
+    log.info("poll_new_message", broker=record.broker_id)
 
     # Whitelist check: only process replies from whitelisted senders
     latest_sender = _sender_address(latest.sender)
@@ -1307,14 +1303,19 @@ def _handle_classification(
         transition_record_status(
             record,
             BrokerStatus.COMPLETED,
-            reason="broker completed deletion",
+            reason="broker reported no records"
+            if analysis.no_records
+            else "broker completed deletion",
             message_id=latest.message_id,
             transitioned_at=now,
         )
         record.last_completed_at = now
         record.updated_at = now
         _upsert_processed_broker_reply(store, record, latest)
-        log.info("poll_completed", broker=record.broker_id)
+        if analysis.no_records:
+            log.info("poll_completed", broker=record.broker_id, no_records=True)
+        else:
+            log.info("poll_completed", broker=record.broker_id)
         return True
 
     if classification == ReplyClassification.REJECTED:
@@ -1359,10 +1360,28 @@ def _handle_classification(
     if classification == ReplyClassification.NEEDS_MANUAL:
         record.last_message_id = latest.message_id
         classifier_output = _classifier_output(analysis)
+        reason_code = "classifier_returned_needs_manual"
+        summary = "Classifier flagged the broker reply for manual review."
+        if analysis.requires_web_form:
+            reason_code = "broker_requires_web_form"
+            url = _checked_form_url(analysis.form_url, latest.body)
+            deadline = _form_deadline(analysis.deadline, (latest.date or now).date())
+            if url:
+                classifier_output["form_url"] = url
+            if deadline:
+                classifier_output["respond_by"] = deadline.isoformat()
+            by = f" by {deadline}" if deadline else ""
+            summary = f"Broker requires submission through its web form{by}."
+            log.info(
+                "poll_web_form",
+                broker=record.broker_id,
+                url_kept=bool(url),
+                deadline_kept=bool(deadline),
+            )
         transition_to_needs_manual(
             record,
-            reason_code="classifier_returned_needs_manual",
-            short_summary="Classifier flagged the broker reply for manual review.",
+            reason_code=reason_code,
+            short_summary=summary,
             notes=_manual_review_notes(latest),
             broker_reply_excerpt=_broker_reply_excerpt(
                 latest,
@@ -1413,6 +1432,49 @@ def _handle_classification(
         )
 
     return False
+
+
+def _checked_form_url(url: str | None, body: str) -> str | None:
+    if not url:
+        return None
+    if not url.startswith(("http://", "https://")):
+        failure = "scheme"
+    elif len(url) > 2000:
+        failure = "length"
+    elif re.search(r"[\s\x00-\x1f\x7f\\]", url):
+        failure = "invalid_characters"
+    else:
+        try:
+            host = urlsplit(url).hostname
+        except ValueError:
+            host = None
+        if not host:
+            failure = "host"
+        elif url not in body:
+            failure = "missing_from_body"
+        else:
+            return url
+    log.warning("poll_form_url_dropped", check=failure)
+    return None
+
+
+def _form_deadline(value: int | date | None, received: date) -> date | None:
+    if value is None:
+        return None
+    if isinstance(value, int):
+        if 1 <= value <= 365:
+            return received + timedelta(days=value)
+    else:
+        # Compare calendar anniversaries, including across leap years.
+        year_offset = value.year - received.year
+        if (
+            (-1, received.month, received.day)
+            <= (year_offset, value.month, value.day)
+            <= (2, received.month, received.day)
+        ):
+            return value
+    log.warning("poll_form_deadline_dropped", check="out_of_range")
+    return None
 
 
 def _manual_review_notes(message: EmailMessage) -> str:

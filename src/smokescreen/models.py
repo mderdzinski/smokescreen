@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import enum
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 
 from pydantic import BaseModel, Field, model_validator
@@ -98,6 +98,14 @@ class ReplyAnalysis(BaseModel):
     classification: ReplyClassification
     requested_fields: list[VerificationField] = Field(default_factory=list)
     other_details: str = ""
+    # None means no form required, "" means a required form without a link.
+    form_url: str | None = None
+    deadline: int | date | None = None
+    no_records: bool = False
+
+    @property
+    def requires_web_form(self) -> bool:
+        return self.form_url is not None
 
 
 class VerificationAddress(BaseModel):

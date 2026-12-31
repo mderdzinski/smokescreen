@@ -413,6 +413,21 @@ and `FOLLOW_UP_SENT`. If one remains unchanged for
 the record to the paired `*_PINGED` state. If the pinged state sits through a
 second silent timeout, Smokescreen escalates the record to `NEEDS_MANUAL`.
 
+### Broker replies
+
+If a broker requires a web form or privacy portal instead of email, even in an
+automatic reply, the request moves to `NEEDS_MANUAL`. Needs Attention shows the
+form link when available and flags overdue response dates. Check the destination,
+submit the form yourself, then select **Mark handled**.
+
+If the broker reports no matching records, the request moves to `COMPLETED` and
+the history records that finding. This includes replies that also confirm
+suppression. A broker asking for more details to identify you still triggers
+`INFO_REQUEST` unless it requires a form.
+
+Smokescreen never opens the form or sends a reply to either a form requirement
+or a no-records confirmation.
+
 ## CI and releases
 
 Pushes to `main` run semantic-release with Conventional Commits to update

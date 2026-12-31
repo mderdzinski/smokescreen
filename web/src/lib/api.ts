@@ -26,7 +26,7 @@ export interface NeedsManualReason {
   short_summary: string;
   broker_reply_excerpt: string;
   raw_reply_body?: string | null;
-  classifier_output: Record<string, unknown>;
+  classifier_output: Record<string, unknown> & { form_url?: string; respond_by?: string };
   missing_fields: string[];
   transitioned_at: string;
 }
