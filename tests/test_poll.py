@@ -3342,13 +3342,15 @@ def test_web_form_reply(tmp_path):
             OUTREACH_SENT_AT - timedelta(days=3),
         )
     log.info.assert_any_call(
-        "poll_sender_domain_trusted", broker="labeled", matched_domain="labeled.example"
+        "poll_sender_domain_trusted",
+        broker="labeled",
+        sender="privacy@labeled.example",
+        matched_domain="labeled.example",
     )
     log.info.assert_any_call(
         "poll_web_form", broker="labeled", url_kept=True, deadline_kept=True
     )
     assert FORM_URL not in str(log.mock_calls)
-    assert "privacy@labeled.example" not in str(log.mock_calls)
     assert updated.status == BrokerStatus.NEEDS_MANUAL
     reason = updated.needs_manual_reason
     assert reason.reason_code == "broker_requires_web_form"

@@ -579,6 +579,7 @@ def _append_record_domain_reply_thread(
         thread_id=message.thread_id,
         appended=appended,
         message_id=message.message_id,
+        sender=_sender_address(message.sender),
         matched_domain=matched_domain,
     )
     return message.thread_id
@@ -652,6 +653,7 @@ def _find_domain_reply_message(
                     previous_thread_ids=sorted(record_thread_ids),
                     thread_id=message.thread_id,
                     message_id=message.message_id,
+                    sender=message_sender,
                     matched_domain=matched_domain,
                 )
             if not _domain_match_is_valid_reply(
@@ -1060,7 +1062,12 @@ def _process_thread(
     latest = new_messages[-1]
     latest_reply_body = parse_latest_reply(latest.body)
     thread_history = _build_classifier_thread_history(thread, sender_email)
-    log.info("poll_new_message", broker=record.broker_id)
+    log.info(
+        "poll_new_message",
+        broker=record.broker_id,
+        from_=latest.sender,
+        subject=latest.subject,
+    )
 
     # Whitelist check: only process replies from whitelisted senders
     latest_sender = _sender_address(latest.sender)
@@ -1107,6 +1114,7 @@ def _process_thread(
         log.info(
             "poll_sender_domain_trusted",
             broker=record.broker_id,
+            sender=latest_sender,
             matched_domain=sender_matched_domain,
         )
 
