@@ -579,7 +579,6 @@ def _append_record_domain_reply_thread(
         thread_id=message.thread_id,
         appended=appended,
         message_id=message.message_id,
-        sender=_sender_address(message.sender),
         matched_domain=matched_domain,
     )
     return message.thread_id
@@ -653,7 +652,6 @@ def _find_domain_reply_message(
                     previous_thread_ids=sorted(record_thread_ids),
                     thread_id=message.thread_id,
                     message_id=message.message_id,
-                    sender=message_sender,
                     matched_domain=matched_domain,
                 )
             if not _domain_match_is_valid_reply(
@@ -1109,7 +1107,6 @@ def _process_thread(
         log.info(
             "poll_sender_domain_trusted",
             broker=record.broker_id,
-            sender=latest_sender,
             matched_domain=sender_matched_domain,
         )
 
@@ -1437,24 +1434,25 @@ def _handle_classification(
 def _checked_form_url(url: str | None, body: str) -> str | None:
     if not url:
         return None
+    try:
+        host = urlsplit(url).hostname
+    except ValueError:
+        host = None
     if not url.startswith(("http://", "https://")):
         failure = "scheme"
     elif len(url) > 2000:
         failure = "length"
     elif re.search(r"[\s\x00-\x1f\x7f\\]", url):
         failure = "invalid_characters"
+    elif not host:
+        failure = "host"
+    elif url not in body:
+        failure = "missing_from_body"
     else:
-        try:
-            host = urlsplit(url).hostname
-        except ValueError:
-            host = None
-        if not host:
-            failure = "host"
-        elif url not in body:
-            failure = "missing_from_body"
-        else:
-            return url
-    log.warning("poll_form_url_dropped", check=failure)
+        return url
+    # urlsplit tolerates malformed authorities. Only log hostname characters.
+    safe_host = host if host and re.fullmatch(r"[\w.:-]+", host) else None
+    log.warning("poll_form_url_dropped", check=failure, host=safe_host)
     return None
 
 

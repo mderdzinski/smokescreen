@@ -3288,7 +3288,6 @@ def _process_classified_reply(tmp_path, payload, body, received=None):
     record = _record(status=BrokerStatus.AWAITING_RESPONSE)
     store.upsert(record)
     sender = "privacy@labeled.example"
-    store.add_whitelist(WhitelistEntry(broker_id="labeled", email=sender))
     reply = EmailMessage(
         message_id="reply",
         thread_id=record.thread_id,
@@ -3305,6 +3304,7 @@ def _process_classified_reply(tmp_path, payload, body, received=None):
             record=record,
             broker_name="Labeled",
             broker_email=sender,
+            broker_sender_domains={"labeled.example"},
             store=store,
             gmail=gmail,
             ai_client=client,
@@ -3316,6 +3316,7 @@ def _process_classified_reply(tmp_path, payload, body, received=None):
             record=updated,
             broker_name="Labeled",
             broker_email=sender,
+            broker_sender_domains={"labeled.example"},
             store=store,
             gmail=gmail,
             ai_client=client,
@@ -3341,6 +3342,9 @@ def test_web_form_reply(tmp_path):
             OUTREACH_SENT_AT - timedelta(days=3),
         )
     log.info.assert_any_call(
+        "poll_sender_domain_trusted", broker="labeled", matched_domain="labeled.example"
+    )
+    log.info.assert_any_call(
         "poll_web_form", broker="labeled", url_kept=True, deadline_kept=True
     )
     assert FORM_URL not in str(log.mock_calls)
@@ -3361,23 +3365,34 @@ def test_web_form_reply(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "url",
+    "url,check,host",
     [
-        "javascript:alert(1)",
-        "mailto:privacy@example.test",
-        "https:///form",
-        "https://[broken",
-        FORM_URL + "x" * 2000,
-        "https://missing.test",
+        ("javascript:alert(1)", "scheme", None),
+        ("mailto:privacy@example.test", "scheme", None),
+        ("ftp://portal.test/private", "scheme", "portal.test"),
+        ("https:///form", "host", None),
+        ("https://[broken", "host", None),
+        (FORM_URL + "x" * 2000, "length", "privacy.examplebroker.test"),
+        (FORM_URL + " bad", "invalid_characters", "privacy.examplebroker.test"),
+        (
+            "https://user:password@missing.test:443/private?token=secret#fragment",
+            "missing_from_body",
+            "missing.test",
+        ),
     ],
 )
-def test_drop_invalid_form_url(tmp_path, url):
-    body = "Use the form at " + (FORM_URL if url == "https://missing.test" else url)
-    updated = _process_classified_reply(
-        tmp_path,
-        {"classification": "NEEDS_MANUAL", "web_form": True, "form_url": url},
-        body,
-    )
+def test_drop_invalid_form_url(tmp_path, url, check, host):
+    body = "Use the form at " + (FORM_URL if check == "missing_from_body" else url)
+    with patch("smokescreen.jobs.poll.log") as log:
+        updated = _process_classified_reply(
+            tmp_path,
+            {"classification": "NEEDS_MANUAL", "web_form": True, "form_url": url},
+            body,
+        )
+    log.warning.assert_any_call("poll_form_url_dropped", check=check, host=host)
+    assert url not in str(log.mock_calls)
+    assert "password" not in str(log.mock_calls)
+    assert "secret" not in str(log.mock_calls)
     reason = updated.needs_manual_reason
     assert reason.reason_code == "broker_requires_web_form"
     assert "form_url" not in reason.classifier_output
