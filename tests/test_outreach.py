@@ -9,7 +9,8 @@ from smokescreen.brokers.registry import (
     BrokerRegistry,
 )
 from smokescreen.config import Settings
-from smokescreen.jobs.outreach import run_outreach
+from smokescreen.email.templates import INITIAL_LETTER_SENTENCE
+from smokescreen.jobs.outreach import OUTREACH_SUBJECT_STEM, run_outreach
 from smokescreen.models import Broker, BrokerStatus, EmailMessage, OptOutRecord
 from smokescreen.state.sqlite import SQLiteStore
 
@@ -90,6 +91,8 @@ def test_outreach_sends_email(tmp_path):
 
     assert "test-broker" in processed
     mock_gmail.send.assert_called_once()
+    assert mock_gmail.send.call_args.kwargs["subject"].startswith(OUTREACH_SUBJECT_STEM)
+    assert INITIAL_LETTER_SENTENCE in mock_gmail.send.call_args.kwargs["body"]
     mock_gmail.label_thread.assert_called_once_with("thread-1", "smokescreen")
 
     record = store.get("test-broker")

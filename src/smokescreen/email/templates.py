@@ -6,6 +6,10 @@ from jinja2 import Environment
 
 _env = Environment(autoescape=False)
 
+INITIAL_LETTER_SENTENCE = (
+    "request the removal of my personal information from your database"
+)
+
 INITIAL_OPT_OUT = _env.from_string("""\
 Dear {{ broker_name }} Privacy Team,
 

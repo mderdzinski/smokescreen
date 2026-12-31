@@ -196,6 +196,13 @@ updates the record to that thread before processing the reply. Set
 `SMOKESCREEN_POLL_LABEL=""` to disable label filtering and poll every active
 stored thread before running the same broker-domain reconciliation.
 
+With active requests, each poll also searches Gmail once for new threads
+containing the deletion request subject or a distinctive phrase from the
+initial letter. This includes archived mail and excludes Sent, Spam and Trash.
+A dated reply must match the current request by broker domain, quoted greeting
+or a recognizable helpdesk subdomain. Untrusted senders go to Trusted Senders
+for manual review before any reply is sent.
+
 ## Dashboard
 
 The web dashboard provides a UI for monitoring and managing the opt-out process:

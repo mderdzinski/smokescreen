@@ -3,6 +3,8 @@
 from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from smokescreen.brokers.registry import BrokerRegistry
 from smokescreen.config import Settings
 from smokescreen.email.client import GmailClient, ThreadSearchStats
@@ -31,6 +33,10 @@ from smokescreen.state.sqlite import SQLiteStore
 
 OUTREACH_SENT_AT = datetime(2026, 7, 8, 16, 0, tzinfo=UTC)
 OUTREACH_AFTER_QUERY = "after:20260708"
+NEW_THREAD_QUERY = (
+    '-in:sent after:20260708 {subject:"Personal Data Deletion Request" '
+    '"request the removal of my personal information from your database"}'
+)
 
 
 class FakeGmail:
@@ -258,6 +264,217 @@ def _history_tuples(
     ]
 
 
+@pytest.mark.parametrize(
+    ("sender", "subject", "body", "rule", "evidence"),
+    [
+        (
+            "support@la-beled.zendesk.com",
+            "Personal Data Deletion Request - Test User - 123",
+            "Request received",
+            "c",
+            ["subject"],
+        ),
+        (
+            "help@recordsdesk.test",
+            "Privacy request",
+            "Received\n> DEAR Labeled\n> Broker Privacy Team,\n> I am writing to "
+            "request the removal of my personal\n> information from your database",
+            "b",
+            ["letter", "greeting"],
+        ),
+        (
+            "tickets@labeled.example",
+            "[#1] Personal Data Deletion Request - Test User",
+            "Request received",
+            "a",
+            ["subject"],
+        ),
+    ],
+)
+def test_new_thread_matched(tmp_path, sender, subject, body, rule, evidence):
+    settings = _settings(tmp_path)
+    store = SQLiteStore(settings.sqlite_path)
+    _seed_store(store)
+    reply = EmailMessage(
+        message_id="reply",
+        thread_id="new",
+        sender=sender,
+        subject=subject,
+        body=body,
+        date=OUTREACH_SENT_AT,
+    )
+    gmail = FakeGmail(
+        search_results_by_query={NEW_THREAD_QUERY: ["reply"]},
+        messages={"reply": reply},
+        threads={"new": [reply]},
+    )
+    with (
+        patch("smokescreen.jobs.poll.utc_now", return_value=OUTREACH_SENT_AT),
+        patch("smokescreen.jobs.poll.log.info") as info,
+    ):
+        assert run_poll(settings, _registry(), store, gmail) == ["labeled"]
+
+    info.assert_any_call(
+        "poll_new_thread_matched",
+        broker_id="labeled",
+        thread_id="new",
+        message_id="reply",
+        sender_domain=sender.split("@")[1],
+        rule=rule,
+        evidence=evidence,
+    )
+    assert gmail.searches.count(NEW_THREAD_QUERY) == 1
+    assert gmail.fetched_threads.count("new") == 1
+    assert gmail.labeled_threads == [("new", settings.poll_label)]
+    record = store.get("labeled")
+    assert record.thread_ids == ["thread-labeled", "new"]
+    pending = store.list_pending_whitelist(PendingWhitelistStatus.PENDING)
+    if rule == "a":
+        assert not pending
+    else:
+        assert record.status == BrokerStatus.NEEDS_MANUAL
+        assert record.needs_manual_reason.reason_code == "untrusted_sender_reply"
+        assert [(entry.broker_id, entry.email) for entry in pending] == [
+            ("labeled", sender)
+        ]
+    assert not gmail.sent_messages
+    store.close()
+
+
+def test_new_thread_rejections_and_known_threads(tmp_path):
+    settings = _settings(tmp_path)
+    store = SQLiteStore(settings.sqlite_path)
+    _seed_store(store)
+    registry = _registry()
+    for broker in registry.all():
+        broker.aliases.append("shared.test")
+    other = store.get("unlabeled")
+    earlier = OUTREACH_SENT_AT - timedelta(days=1)
+    other.state_history = _initial_sent_history("sent-unlabeled", at=earlier)
+    other.thread_history = [
+        ThreadHistoryEntry(
+            cycle_number=1,
+            thread_ids=["old"],
+            started_at=earlier,
+            ended_at=earlier,
+            final_status="COMPLETED",
+        )
+    ]
+    store.upsert(other)
+
+    def reply(key, sender="tickets@labeled.example", date=OUTREACH_SENT_AT):
+        return EmailMessage(
+            message_id=key,
+            thread_id=key,
+            sender=sender,
+            date=date,
+            subject="Personal Data Deletion Request",
+        )
+
+    messages = {
+        m.message_id: m
+        for m in [
+            reply("old"),
+            reply("thread-unlabeled"),
+            reply("early", date=OUTREACH_SENT_AT - timedelta(seconds=1)),
+            reply("undated", date=None),
+            reply("shared", "help@shared.test"),
+            reply("own", settings.sender_email),
+            reply("mixed", "help@unknown.test"),
+        ]
+    }
+    threads = {key: [message] for key, message in messages.items()}
+    threads["mixed"].append(
+        EmailMessage(
+            message_id="unrelated",
+            thread_id="mixed",
+            sender="tickets@labeled.example",
+            date=OUTREACH_SENT_AT,
+            subject="Other",
+        )
+    )
+    query = NEW_THREAD_QUERY.replace("20260708", "20260707")
+    gmail = FakeGmail(
+        search_results_by_query={query: list(messages)},
+        messages=messages,
+        threads=threads,
+    )
+    with (
+        patch("smokescreen.jobs.poll.utc_now", return_value=OUTREACH_SENT_AT),
+        patch("smokescreen.jobs.poll.log.info") as info,
+    ):
+        assert run_poll(settings, registry, store, gmail) == []
+    reasons = {
+        call.kwargs["thread_id"]: call.kwargs["reason"]
+        for call in info.call_args_list
+        if call.args[0] == "poll_new_thread_unmatched"
+    }
+    assert reasons == {
+        "early": "before_cycle_start",
+        "undated": "no_date",
+        "shared": "ambiguous_broker",
+        "own": "only_own_messages",
+        "mixed": "no_broker",
+    }
+    assert sorted(gmail.fetched_threads) == sorted(reasons)
+    assert not gmail.labeled_threads
+    assert not gmail.sent_messages
+    store.close()
+
+
+def test_new_thread_fetch_failure_does_not_skip_other_threads(tmp_path):
+    settings = _settings(tmp_path)
+    store = SQLiteStore(settings.sqlite_path)
+    _seed_store(store)
+    reply = EmailMessage(
+        message_id="reply",
+        thread_id="new",
+        sender="tickets@labeled.example",
+        subject="Personal Data Deletion Request",
+        date=OUTREACH_SENT_AT,
+    )
+    gmail = FakeGmail(
+        search_results_by_query={NEW_THREAD_QUERY: ["broken", "reply"]},
+        messages={"broken": EmailMessage(thread_id="broken"), "reply": reply},
+    )
+
+    def fetch(thread_id):
+        if thread_id == "broken":
+            raise RuntimeError("unavailable")
+        return [reply] if thread_id == "new" else []
+
+    with (
+        patch("smokescreen.jobs.poll.utc_now", return_value=OUTREACH_SENT_AT),
+        patch.object(gmail, "get_thread", side_effect=fetch),
+        patch("smokescreen.jobs.poll.log.warning") as warning,
+    ):
+        assert run_poll(settings, _registry(), store, gmail) == ["labeled"]
+    warning.assert_any_call(
+        "poll_new_thread_scan_failed", thread_id="broken", error="unavailable"
+    )
+    assert store.get("labeled").thread_ids == ["thread-labeled", "new"]
+    store.close()
+
+
+def test_new_thread_search_failure_keeps_poll_and_timeouts(tmp_path):
+    settings = _settings(tmp_path, poll_label="")
+    store = SQLiteStore(settings.sqlite_path)
+    _seed_labeled_reply(store)
+    gmail = _labeled_reply_gmail()
+    with (
+        patch("smokescreen.jobs.poll.utc_now", return_value=OUTREACH_SENT_AT),
+        patch.object(gmail, "search_thread_ids", side_effect=RuntimeError("offline")),
+        patch("smokescreen.jobs.poll.log.warning") as warning,
+        patch(
+            "smokescreen.jobs.poll.run_timeout_escalation", return_value=[]
+        ) as escalation,
+    ):
+        assert run_poll(settings, _registry(), store, gmail) == ["labeled"]
+    escalation.assert_called_once()
+    warning.assert_any_call("poll_new_thread_scan_failed", error="offline")
+    store.close()
+
+
 def test_poll_label_scopes_active_threads(tmp_path):
     settings = _settings(tmp_path, poll_label="custom-label")
     store = SQLiteStore(settings.sqlite_path)
@@ -297,6 +514,7 @@ def test_poll_label_scopes_active_threads(tmp_path):
     assert processed == ["labeled"]
     assert gmail.searches == [
         "label:custom-label",
+        NEW_THREAD_QUERY,
         f"in:inbox from:unlabeled.example {OUTREACH_AFTER_QUERY}",
     ]
     assert gmail.fetched_threads == ["thread-labeled"]
@@ -389,7 +607,7 @@ def test_blank_poll_label_keeps_thread_only_polling(tmp_path):
     processed = run_poll(settings, _registry(), store, gmail=gmail)
 
     assert processed == ["labeled", "unlabeled"]
-    assert gmail.searches == []
+    assert gmail.searches == [NEW_THREAD_QUERY]
     assert gmail.fetched_threads == ["thread-labeled", "thread-unlabeled"]
     store.close()
 

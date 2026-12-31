@@ -28,10 +28,12 @@ from smokescreen.config import Settings
 from smokescreen.email.client import GmailClient, ThreadSearchStats
 from smokescreen.email.reply_parser import parse_latest_reply
 from smokescreen.email.templates import (
+    INITIAL_LETTER_SENTENCE,
     render_rejection_rebuttal,
     render_silent_ping,
     render_verification_profile_follow_up,
 )
+from smokescreen.jobs.outreach import OUTREACH_SUBJECT_STEM
 from smokescreen.models import (
     Broker,
     BrokerStatus,
@@ -104,6 +106,7 @@ _EMAIL_HEADER_RE = re.compile(
 _URL_ONLY_RE = re.compile(r"^\s*(?:https?://|www\.)\S+\s*$", re.IGNORECASE)
 _MESSAGE_ID_HEADER_RE = re.compile(r"<([^<>]+)>")
 _DOMAIN_REPLY_FALLBACK_WINDOW_DAYS = 60
+_HELPDESK_HOSTS = {"zendesk.com", "freshdesk.com", "zohodesk.com", "helpscout.net"}
 
 # States that expect incoming replies (including their pinged variants and
 # the follow-up-sent state that expects a broker response after we replied).
@@ -169,6 +172,17 @@ def run_poll(
     ai_client = _build_classifier_client(settings)
 
     labeled_thread_ids = _poll_label_thread_ids(settings, gmail)
+    discovered: dict[str, list[EmailMessage]] = {}
+    if gmail is not None:
+        try:
+            discovered = _scan_new_threads(
+                settings, registry, store, gmail, active_records
+            )
+        except Exception as exc:
+            log.warning("poll_new_thread_scan_failed", error=str(exc))
+        if labeled_thread_ids is not None:
+            labeled_thread_ids.update(discovered)
+
     processed: list[str] = []
 
     for record in active_records:
@@ -181,6 +195,7 @@ def run_poll(
                 gmail=gmail,
                 ai_client=ai_client,
                 labeled_thread_ids=labeled_thread_ids,
+                discovered=discovered,
             )
         except Exception as exc:
             _log_record_exception("poll_record_processing_failed", record, exc)
@@ -205,6 +220,7 @@ def _process_poll_record(
     gmail: GmailClient | None,
     ai_client: Any | None,
     labeled_thread_ids: set[str] | None,
+    discovered: dict[str, list[EmailMessage]],
 ) -> bool:
     broker = registry.get(record.broker_id)
     if broker is None:
@@ -261,6 +277,7 @@ def _process_poll_record(
                 gmail=gmail,
                 ai_client=ai_client,
                 thread_id=thread_id,
+                prefetched=discovered.get(thread_id),
             )
             or result
         )
@@ -368,6 +385,157 @@ def _poll_label_query(label: str) -> str:
         escaped = label.replace('"', r"\"")
         return f'label:"{escaped}"'
     return f"label:{label}"
+
+
+def _scan_new_threads(
+    settings: Settings,
+    registry: BrokerRegistry,
+    store: StateStore,
+    gmail: GmailClient,
+    records: list[OptOutRecord],
+) -> dict[str, list[EmailMessage]]:
+    """Attach current-cycle replies and reuse the fetched mail during processing."""
+    discovered: dict[str, list[EmailMessage]] = {}
+    active = {record.broker_id: record for record in records}
+    after = _gmail_after_date(min(map(_record_outreach_cutoff_at, records)))
+    query = (
+        f'-in:sent after:{after} {{subject:"{OUTREACH_SUBJECT_STEM}" '
+        f'"{INITIAL_LETTER_SENTENCE}"}}'
+    )
+    stats = ThreadSearchStats()
+    thread_ids = gmail.search_thread_ids(query, stats=stats)
+    counts = dict(
+        query=query,
+        message_count=stats.message_count,
+        thread_count=len(thread_ids),
+        page_count=stats.page_count,
+    )
+    log.info("poll_new_thread_search", **counts)
+    if stats.truncated:
+        log.warning("poll_new_thread_search_truncated", **counts)
+    if not thread_ids:
+        return discovered
+
+    known = set()
+    for record in store.list_all():
+        known.update(current_thread_ids(record))
+        known.update(_historical_thread_ids(record))
+    brokers = [broker for key in active if (broker := registry.get(key))]
+    for thread_id in sorted(thread_ids - known):
+        try:
+            messages = gmail.get_thread(thread_id)
+            match = _match_new_thread(settings, thread_id, messages, brokers, active)
+            if match is None:
+                continue
+            record, message, rule, evidence = match
+            append_current_thread(record, thread_id)
+            store.upsert(record)
+            discovered[thread_id] = messages
+            _label_domain_reply_thread(
+                settings=settings,
+                gmail=gmail,
+                broker_id=record.broker_id,
+                thread_id=thread_id,
+            )
+            log.info(
+                "poll_new_thread_matched",
+                broker_id=record.broker_id,
+                thread_id=thread_id,
+                message_id=message.message_id,
+                sender_domain=_domain_from_email(message.sender),
+                rule=rule,
+                evidence=evidence,
+            )
+        except Exception as exc:
+            log.warning(
+                "poll_new_thread_scan_failed", thread_id=thread_id, error=str(exc)
+            )
+    return discovered
+
+
+def _match_new_thread(
+    settings: Settings,
+    thread_id: str,
+    messages: list[EmailMessage],
+    brokers: list[Broker],
+    active: dict[str, OptOutRecord],
+) -> tuple[OptOutRecord, EmailMessage, str, list[str]] | None:
+    own = _sender_address(settings.sender_email)
+    reason = "only_own_messages"
+    sender_domain = _domain_from_email(own) if messages else ""
+    for message in reversed(messages):
+        if not settings.allow_self_reply and _sender_address(message.sender) == own:
+            continue
+        sender_domain = _domain_from_email(message.sender)
+        broker, rule, evidence = _identify_new_reply(message, brokers)
+        if broker is None:
+            reason = rule
+            continue
+        record = active[broker.id]
+        if message.date is None:
+            reason = "no_date"
+        elif as_aware_utc(message.date) < _record_outreach_cutoff_at(record):
+            reason = "before_cycle_start"
+        else:
+            return record, message, rule, evidence
+
+    log.info(
+        "poll_new_thread_unmatched",
+        thread_id=thread_id,
+        sender_domain=sender_domain,
+        reason=reason,
+    )
+    return None
+
+
+def _helpdesk_key(value: str) -> str:
+    return value.casefold().replace("-", "").replace("_", "")
+
+
+def _identify_new_reply(
+    message: EmailMessage, brokers: list[Broker]
+) -> tuple[Broker | None, str, list[str]]:
+    unquoted = re.sub(r"(?m)^[ \t>]+", "", message.body)
+    body = " ".join(unquoted.casefold().split())
+    greetings = [
+        broker
+        for broker in brokers
+        if f"dear {' '.join(broker.name.casefold().split())} privacy team" in body
+    ]
+    evidence = []
+    if OUTREACH_SUBJECT_STEM.casefold() in message.subject.casefold():
+        evidence.append("subject")
+    if INITIAL_LETTER_SENTENCE.casefold() in body:
+        evidence.append("letter")
+    if greetings:
+        evidence.append("greeting")
+    if not evidence:
+        return None, "no_broker", evidence
+
+    domains = [
+        broker
+        for broker in brokers
+        if _matching_sender_domain(message.sender, _broker_sender_domains(broker))
+    ]
+    if len(domains) == 1:
+        return domains[0], "a", evidence
+    if len(greetings) == 1:
+        return greetings[0], "b", evidence
+
+    label, _, host = _domain_from_email(message.sender).partition(".")
+    helpdesks = []
+    if label and host in _HELPDESK_HOSTS:
+        key = _helpdesk_key(label)
+        for broker in brokers:
+            if key == _helpdesk_key(broker.id) or any(
+                key == _helpdesk_key(domain.partition(".")[0])
+                for domain in (broker.domain, *broker.aliases)
+            ):
+                helpdesks.append(broker)
+    if len(helpdesks) == 1:
+        return helpdesks[0], "c", evidence
+    reason = "ambiguous_broker" if domains or greetings or helpdesks else "no_broker"
+    return None, reason, evidence
 
 
 def _append_record_domain_reply_thread(
@@ -842,6 +1010,7 @@ def _process_thread(
     ai_client: Any | None,
     broker_sender_domains: set[str] | None = None,
     thread_id: str | None = None,
+    prefetched: list[EmailMessage] | None = None,
 ) -> bool:
     """Process a single broker's thread. Returns True if any action was taken."""
     if gmail is None:
@@ -851,7 +1020,9 @@ def _process_thread(
     if not active_thread_id:
         return False
 
-    thread = gmail.get_thread(active_thread_id)
+    thread = (
+        prefetched if prefetched is not None else gmail.get_thread(active_thread_id)
+    )
     if not thread:
         return False
 
